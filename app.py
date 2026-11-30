@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import html
 import secrets
+import time
 import requests
 import streamlit as st
 import pandas as pd
@@ -252,23 +253,32 @@ def send_callmebot_voice_call(spoken_text: str):
     if not cb_user:
         return False, "Missing CALLMEBOT_USER in Streamlit Secrets."
     clean_text = spoken_text.strip()[:255]
-    try:
-        resp = requests.get(
-            "http://api.callmebot.com/start.php",
-            params={
-                "user": cb_user,
-                "text": clean_text,
-                "lang": "en-IN-Standard-A",
-                "rpt": 2,
-                "cc": "no",
-            },
-            timeout=15,
-        )
-        if resp.ok:
-            return True, "CallMeBot voice call triggered."
-        return False, f"HTTP {resp.status_code}: {resp.text[:120]}"
-    except Exception as e:
-        return False, str(e)
+    last_err = "Unknown error"
+
+    for attempt in range(3):
+        try:
+            resp = requests.get(
+                "http://api.callmebot.com/start.php",
+                params={
+                    "user": cb_user,
+                    "text": clean_text,
+                    "lang": "en-IN-Standard-A",
+                    "rpt": 2,
+                    "cc": "no",
+                },
+                timeout=15,
+            )
+            body = resp.text or ""
+            if resp.ok and "FLOOD" not in body and "Error:" not in body:
+                return True, "CallMeBot voice call triggered."
+            last_err = "CallMeBot busy (FLOOD) — retrying..." if "FLOOD" in body else body[:140]
+        except Exception as e:
+            last_err = str(e)
+
+        if attempt < 2:
+            time.sleep(4)
+
+    return False, last_err
 
 def notify_new_high(symbol: str, old_high: float, new_high: float, timeframes: list[str]):
     safe_sym = html.escape(symbol)
@@ -1341,7 +1351,7 @@ elif menu == "Selling":
         total_buy_cost = sell_df["Buy_Cost"].sum()
         total_profit_pct = (total_profit / total_buy_cost * 100) if total_buy_cost > 0 else 0.0
 
-        k1, k2, k3 = st.columns(3)
+        k1, k2, k3, k4 = st.columns(4)
         render_kpi(k1, "Total Received", f"₹{sell_df['Total_Received'].sum():,.2f}")
         render_kpi(k2, "Buy Cost (Sold)", f"₹{total_buy_cost:,.2f}")
         render_kpi(
@@ -1351,30 +1361,26 @@ elif menu == "Selling":
             f"{total_profit_pct:+.2f}% overall",
             is_negative=(total_profit < 0),
         )
+        render_kpi(k4, "Sell Brokerage", f"₹{sell_df['Total_Brokerage'].sum():,.2f}", is_negative=True)
 
         st.markdown("### 📋 Sold Stocks & Profit Summary")
         for _, row in sell_df.iterrows():
             co = row["company_name"]
             p_cls = "green-text" if row["Profit"] >= 0 else "red-text"
             with st.container(border=True):
-                cols = st.columns(
-                    [1.8, 0.8, 1.1, 1.1, 1.2, 1.1, 1.5, 1.1]
-                    if can_edit
-                    else [2.0, 0.9, 1.2, 1.2, 1.3, 1.2, 1.6]
-                )
+                cols = st.columns([2.0, 0.9, 1.2, 1.2, 1.3, 1.5, 1.1] if can_edit else [2.2, 1.0, 1.3, 1.3, 1.4, 1.6])
                 cols[0].markdown(f"**{co}**  \n<span class='badge-sell'>SOLD</span>", unsafe_allow_html=True)
                 cols[1].markdown(f"**Qty**  \n{row['Qty_Sold']:g}")
                 cols[2].markdown(f"**Avg Buy**  \n₹{row['Avg_Buy_Price']:,.2f}")
                 cols[3].markdown(f"**Avg Sell**  \n₹{row['Avg_Sell_Price']:,.2f}")
                 cols[4].markdown(f"**Received**  \n₹{row['Total_Received']:,.2f}")
-                cols[5].markdown(f"**Brokerage**  \n₹{row['Total_Brokerage']:,.2f}")
-                cols[6].markdown(
+                cols[5].markdown(
                     f"**Profit / Loss**  \n<span class='{p_cls}'><b>₹{row['Profit']:+,.2f}</b> ({row['Profit_Pct']:+.2f}%)</span>",
                     unsafe_allow_html=True,
                 )
 
                 if can_edit:
-                    b_edit, b_del = cols[7].columns(2)
+                    b_edit, b_del = cols[6].columns(2)
                     if b_edit.button("✏️", key=f"edit_sell_co_{co}", help=f"Edit {co}"):
                         st.session_state["editing_sell_co"] = co
                     if b_del.button("🗑️", key=f"del_sell_co_{co}", help=f"Move {co} to Deleting Area"):
@@ -1430,7 +1436,6 @@ elif menu == "Selling":
                     hc1.markdown(
                         f"**#{idx}** • 📅 `{format_ist_date(r['created_at'])}` | Qty: **{r['qty']:g}** | "
                         f"Buy Cost: **₹{m['buy_cost']:,.2f}** | Received: **₹{r['total_amount']:,.2f}** | "
-                        f"Brokerage: **₹{r['brokerage']:,.2f}** | "
                         f"P&L: <span class='{p_cls}'><b>₹{m['profit']:+,.2f} ({m['pnl_pct']:+.2f}%)</b></span>",
                         unsafe_allow_html=True,
                     )
@@ -1441,7 +1446,6 @@ elif menu == "Selling":
                     st.markdown(
                         f"**#{idx}** • 📅 `{format_ist_date(r['created_at'])}` | Qty: **{r['qty']:g}** | "
                         f"Buy Cost: **₹{m['buy_cost']:,.2f}** | Received: **₹{r['total_amount']:,.2f}** | "
-                        f"Brokerage: **₹{r['brokerage']:,.2f}** | "
                         f"P&L: <span class='{p_cls}'><b>₹{m['profit']:+,.2f} ({m['pnl_pct']:+.2f}%)</b></span>",
                         unsafe_allow_html=True,
                     )
