@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import html
+import re
 import secrets
 import time
 import requests
@@ -840,16 +841,32 @@ def resolve_indian_ticker(query: str) -> str:
     q = query.strip().upper()
     if q.endswith(".NS") or q.endswith(".BO"):
         return q
-    try:
-        search = yf.Search(q, max_results=5)
-        quotes = getattr(search, "quotes", None) or []
-        for item in quotes:
-            sym = item.get("symbol", "")
-            if sym.endswith(".NS") or sym.endswith(".BO"):
-                return sym
-    except Exception:
-        pass
-    return f"{q}.NS"
+
+    cleaned = re.sub(r"[^A-Z0-9\s]", " ", q)
+    words = [w for w in cleaned.split() if w not in {"LTD", "LIMITED", "MART", "INDIA", "IND"}]
+
+    search_terms = list(dict.fromkeys([
+        cleaned.strip(),
+        " ".join(words[:2]),
+        words[0] if words else "",
+    ]))
+
+    for term in search_terms:
+        if len(term) < 3:
+            continue
+        try:
+            search = yf.Search(term, max_results=8)
+            quotes = getattr(search, "quotes", None) or []
+            for suffix in (".NS", ".BO"):
+                for item in quotes:
+                    sym = item.get("symbol", "")
+                    if sym.endswith(suffix):
+                        return sym
+        except Exception:
+            continue
+
+    base = words[0] if words else re.sub(r"[^A-Z0-9]", "", q)
+    return f"{base}.NS"
 
 def _get_saved_highs(symbol: str):
     try:
@@ -885,10 +902,16 @@ def fetch_stock_stats(symbol: str):
     raw = symbol.strip().upper()
     if raw.endswith(".NS") or raw.endswith(".BO"):
         candidates = [raw]
-    elif " " in raw:
-        candidates = [resolve_indian_ticker(raw), f"{raw.replace(' ', '')}.NS", f"{raw.replace(' ', '')}.BO"]
     else:
-        candidates = [f"{raw}.NS", resolve_indian_ticker(raw), f"{raw}.BO", raw]
+        resolved = resolve_indian_ticker(raw)
+        clean_words = re.sub(r"[^A-Z0-9]", " ", raw).split()
+        first_word = clean_words[0] if clean_words else ""
+        compact = re.sub(r"[^A-Z0-9]", "", raw)
+        candidates = [resolved]
+        if first_word:
+            candidates.extend([f"{first_word}.NS", f"{first_word}.BO"])
+        if compact:
+            candidates.extend([f"{compact}.NS", f"{compact}.BO", compact])
 
     hist_max = pd.DataFrame()
     used_symbol = candidates[0]
